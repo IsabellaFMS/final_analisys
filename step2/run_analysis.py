@@ -23,7 +23,7 @@ from opxv_analysis.analyzer import (
     refine_annotations,
 )
 from opxv_analysis.config import default_paths
-from opxv_analysis.enrichment import run_go_enrichment
+from opxv_analysis.enrichment import run_dual_level_enrichment
 from opxv_analysis.loader import (
     find_enrichment_files,
     load_conservation_groups,
@@ -44,13 +44,13 @@ def resolve_rscript() -> str:
     if from_path:
         return from_path
 
-    fallback = Path(r"C:\Program Files\R\R-4.5.3\bin\Rscript.exe")
-    if fallback.exists():
-        return str(fallback)
+    configured = os.environ.get("OPXV_RSCRIPT")
+    if configured and Path(configured).exists():
+        return configured
 
     raise SystemExit(
-        "Rscript was not found. Install R or add Rscript to PATH before using "
-        "the heatmap or full commands."
+        "Rscript was not found. Install R and add Rscript to PATH, or set "
+        "OPXV_RSCRIPT to its full path, before using the heatmap or full commands."
     )
 
 
@@ -65,7 +65,6 @@ def run_heatmap() -> None:
     print("Running the R heatmap step...", flush=True)
     command = [resolve_rscript(), str(script_path)]
     env = os.environ.copy()
-    env["R_LIBS_USER"] = str(Path.home() / "R" / "win-library" / "4.5")
     env["OPXV_PROJECT_ROOT"] = str(default_paths().root)
     env["LANGUAGE"] = "en"  # keeps R warnings/errors in English on localized systems
     subprocess.run(command, check=True, env=env)
@@ -88,15 +87,18 @@ def run_pipeline() -> None:
     conservation_df = load_conservation_groups(paths)
     (paths.tables / "detailed_conservation_groups.tsv").unlink(missing_ok=True)
 
-    # The merged and refined tables are intermediate steps towards the
-    # consolidated table, so only the latter is written to disk.
+    # The merge and the refinement are stages towards the consolidated table, so
+    # only the latter is written to disk. The last name is what the consolidated
+    # table used to be called, removed here so a rerun over an older working copy
+    # does not leave both versions side by side.
     (paths.tables / "step1_eggnog_interpro_merge.tsv").unlink(missing_ok=True)
     (paths.tables / "step2_refined_annotations.tsv").unlink(missing_ok=True)
+    (paths.tables / "step3_final_consolidated_annotations.tsv").unlink(missing_ok=True)
 
     merged = merge_annotations(eggnog, interpro)
     refined = refine_annotations(merged, go_dag, reactome_map)
     consolidated = consolidate_annotations(refined, go_dag)
-    write_table(consolidated, paths.tables / "step3_final_consolidated_annotations.tsv")
+    write_table(consolidated, paths.tables / "final_consolidated_annotations.tsv")
 
     summary_df, stats = build_group_summary(eggnog, interpro, conservation_df, load_fasta_count(paths))
     labeled_summary_df = resolve_summary_labels(summary_df, load_go_name_map(paths))
@@ -105,6 +107,7 @@ def run_pipeline() -> None:
     write_text(build_basic_report(summary_df, stats), paths.reports / "final_report.txt")
     write_text(build_enhanced_report(summary_df, stats["total_proteins"]), paths.reports / "enhanced_final_report.txt")
     build_goatools_inputs(eggnog, interpro, conservation_df, paths)
+    run_dual_level_enrichment(paths)
     print("Python analysis completed.", flush=True)
 
 
@@ -123,11 +126,7 @@ def main() -> None:
     sub.add_parser("compare")
     sub.add_parser("annotate-summary")
     sub.add_parser("enrichment-report")
-    enrich = sub.add_parser("enrichment")
-    enrich.add_argument("study_file")
-    enrich.add_argument("population_file")
-    enrich.add_argument("obo_file")
-    enrich.add_argument("output_file")
+    sub.add_parser("enrichment")
 
     args = parser.parse_args()
     command = args.command or "full"
@@ -152,7 +151,7 @@ def main() -> None:
             raise SystemExit("No enrichment_*.tsv file was found.")
         write_enrichment_report(files, paths.reports / "final_enrichment_report.txt")
     elif command == "enrichment":
-        run_go_enrichment(args.study_file, args.population_file, args.obo_file, args.output_file)
+        run_dual_level_enrichment(paths)
     else:
         parser.error(f"Unknown command: {command}")
 

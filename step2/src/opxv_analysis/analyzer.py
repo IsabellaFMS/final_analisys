@@ -30,7 +30,6 @@ def combine_go_terms(interpro_value: str, eggnog_value: str) -> str | None:
 
 
 def merge_annotations(eggnog_df: pd.DataFrame, interpro_df: pd.DataFrame) -> pd.DataFrame:
-    
     interpro = interpro_df.copy()
     selected = interpro[[
         "Protein accession",
@@ -66,7 +65,7 @@ def strip_go_source_tag(term: str) -> str:
 
 
 def refine_go_list(go_string: str, godag) -> str | None:
-    
+    """Drop the GO terms that a more specific descendant in the same list makes redundant."""
     if pd.isna(go_string) or not str(go_string).strip():
         return None
     original = {
@@ -173,7 +172,6 @@ def compare_annotation_coverage(eggnog_df: pd.DataFrame, interpro_df: pd.DataFra
 
 
 def build_goatools_inputs(eggnog_df: pd.DataFrame, interpro_df: pd.DataFrame, conservation_df: pd.DataFrame, paths: PipelinePaths) -> list[str]:
-
     eggnog = eggnog_df.rename(columns={"query": "protein_id"}).copy()
     interpro = interpro_df.rename(columns={"Protein accession": "protein_id"}).copy()
     conservation = conservation_df.rename(columns={"Protein_ID": "protein_id", "Conservation_Group": "conservation_group"}).copy()
@@ -194,11 +192,14 @@ def build_goatools_inputs(eggnog_df: pd.DataFrame, interpro_df: pd.DataFrame, co
     population_file.write_text("".join(f"{protein}\t{';'.join(sorted(values))}\n" for protein, values in go_map.items()), encoding="utf-8")
 
     created = [population_file.name]
-    unique_groups = conservation.drop_duplicates(subset=["protein_id"])["conservation_group"].unique()
-    for group in unique_groups:
+    # One row per protein: the conservation frame carries one row per protein and
+    # species, so writing it as it comes repeats each accession once per species
+    # in its combination.
+    by_protein = conservation.drop_duplicates(subset=["protein_id"])
+    for group in by_protein["conservation_group"].unique():
         group_file = paths.goatools / f"goatools_study_{sanitize_group_name(group)}.txt"
-        proteins = conservation[conservation["conservation_group"] == group]["protein_id"].tolist()
-        group_file.write_text("\n".join(proteins), encoding="utf-8")
+        proteins = by_protein[by_protein["conservation_group"] == group]["protein_id"]
+        group_file.write_text("".join(f"{protein}\n" for protein in proteins), encoding="utf-8")
         created.append(group_file.name)
     return created
 
